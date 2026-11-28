@@ -1,5 +1,5 @@
 
-name: Android IDE APK Build
+name: Android APK
 
 on:
   workflow_dispatch:
@@ -11,72 +11,63 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    name: Build Android APK
+    name: Build CodeAssist Debug APK
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
-      - name: Checkout repository
+      - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Set up JDK 25
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
+          cache: gradle
 
-      - name: Setup Android SDK
+      # IMPORTANT: Do not install the removed Android SDK "tools" package.
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
-      - name: Install Android SDK packages
+      - name: Install Android platform and build tools
         run: |
-          sdkmanager --install "platform-tools"
-          sdkmanager --install "platforms;android-36"
-          sdkmanager --install "build-tools;36.0.0"
+          sdkmanager "platforms;android-36"
+          sdkmanager "build-tools;36.0.0"
+          sdkmanager "platform-tools"
+
           yes | sdkmanager --licenses
 
-      - name: Extract and locate project
-        shell: bash
-        run: |
-          mkdir -p /tmp/android-ide-project
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
 
-          ZIP_FILE="CodeAssist-Android-IDE-Under25MB.zip"
+          mkdir -p ide-android/src/main/assets
 
-          if [ -f "$ZIP_FILE" ]; then
-            unzip -q "$ZIP_FILE" -d /tmp/android-ide-project
-          else
-            cp -a . /tmp/android-ide-project/
-          fi
+          cp "$ANDROID_HOME/platforms/android-36/android.jar" \
+             ide-android/src/main/assets/android.jar
 
-          GRADLE_FILE=$(find /tmp/android-ide-project \
-            -type f -name gradlew \
-            -not -path '*/.git/*' \
-            -print -quit)
-
-          if [ -z "$GRADLE_FILE" ]; then
-            echo "ERROR: Gradle wrapper not found"
-            exit 1
-          fi
-
-          PROJECT_DIR="$(dirname "$GRADLE_FILE")"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "Project located: $PROJECT_DIR"
-
-      - name: Grant Gradle permission
-        run: chmod +x "$PROJECT_DIR/gradlew"
-
-      - name: Setup Gradle
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Check Gradle
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: ./gradlew --version
+      - name: Disable Kotlin incremental compilation
+        run: |
+          mkdir -p ~/.gradle
+          echo "kotlin.incremental=false" >> ~/.gradle/gradle.properties
 
-      - name: Build Android Debug APK
-        working-directory: ${{ env.PROJECT_DIR }}
+      - name: Run AI assistant unit tests
+        run: |
+          ./gradlew :ai-assistant:test \
+            --no-daemon \
+            --stacktrace
+
+      - name: Assemble Android debug APK
         run: |
           ./gradlew :ide-android:assembleDebug \
             --no-daemon \
@@ -85,7 +76,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Android-IDE-APK
-          path: ${{ env.PROJECT_DIR }}/ide-android/build/outputs/apk/debug/*.apk
+          name: CodeAssist-debug-apk
+          path: ide-android/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
